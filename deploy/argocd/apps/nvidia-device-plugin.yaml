@@ -14,6 +14,13 @@ spec:
     helm:
       valuesObject:
         runtimeClassName: nvidia
+        # Node Feature Discovery tự gắn nhãn pci-10de.present cho node có GPU NVIDIA
+        # (DaemonSet device plugin chỉ chạy trên node có nhãn này);
+        # GPU Feature Discovery gắn thêm nhãn model/bộ nhớ GPU (nvidia.com/gpu.product, ...).
+        nfd:
+          enabled: true
+        gfd:
+          enabled: true
   destination:
     server: https://kubernetes.default.svc
     namespace: nvidia-device-plugin
