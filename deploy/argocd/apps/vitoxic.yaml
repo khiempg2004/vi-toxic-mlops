@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vitoxic
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/khiempg2004/vi-toxic-mlops.git
+    targetRevision: main
+    path: deploy/k8s/overlays/gpu-lab
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: vitoxic
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]

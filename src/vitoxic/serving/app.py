@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
@@ -39,6 +39,7 @@ class Settings:
         default_factory=lambda: Path(os.environ.get("DRIFT_REPORT", "reports/drift_latest.json"))
     )
     max_chars: int = field(default_factory=lambda: int(os.environ.get("MAX_CHARS", "512")))
+    admin_token: str = field(default_factory=lambda: os.environ.get("ADMIN_TOKEN", ""))
     timeout_s: float = field(default_factory=lambda: float(os.environ.get("VLLM_TIMEOUT", "30")))
 
 
@@ -52,6 +53,7 @@ LATENCY = Histogram(
 ERRORS = Counter("vitoxic_errors_total", "Lỗi", ["kind"])
 MODEL_INFO = Gauge("vitoxic_model_info", "Phiên bản mô hình đang phục vụ", ["version"])
 TEXT_LEN = Histogram("vitoxic_input_chars", "Độ dài bình luận", buckets=(10, 25, 50, 100, 200, 400, 800))
+FEEDBACK = Counter("vitoxic_feedback_total", "Nhãn do người dùng báo sai", ["predicted", "corrected"])
 DRIFT_DETECTED = Gauge("vitoxic_drift_detected", "1 nếu báo cáo drift gần nhất phát hiện trôi")
 DRIFT_SHARE = Gauge("vitoxic_drift_share", "Tỉ lệ đặc trưng bị trôi")
 FEATURE_DRIFT = Gauge("vitoxic_feature_drift_statistic", "Thống kê KS từng đặc trưng", ["feature"])
@@ -67,6 +69,14 @@ class PredictRequest(BaseModel):
 
 class BatchRequest(BaseModel):
     texts: list[str] = Field(..., min_length=1, max_length=256)
+
+
+class FeedbackRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=5000)
+    predicted: str
+    corrected: str
+    model_version: str | None = None
+    source: str | None = None
 
 
 class Prediction(BaseModel):
@@ -262,6 +272,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:  # noqa: BLE001
             vllm_ok = False
         return {"status": "ok" if vllm_ok else "degraded", "vllm": vllm_ok, "fallback": app.state.fallback.available}
+
+    def _check_admin(token: str | None):
+        if s.admin_token and token != s.admin_token:
+            raise HTTPException(status_code=401, detail="Sai admin token")
+
+    @app.post("/feedback")
+    async def feedback(req: FeedbackRequest):
+        """Human-in-the-loop: người dùng sửa nhãn -> logs/feedback.jsonl -> dữ liệu retrain."""
+        if req.corrected not in LABELS or req.predicted not in LABELS:
+            raise HTTPException(status_code=422, detail=f"Nhãn phải thuộc {LABELS}")
+        rec = {"ts": datetime.now(UTC).isoformat(), **req.model_dump()}
+        path = s.log_path.parent / "feedback.jsonl"
+        async with app.state.logger._lock:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        FEEDBACK.labels(predicted=req.predicted, corrected=req.corrected).inc()
+        return {"status": "ok"}
+
+    @app.get("/drift")
+    async def drift_latest():
+        if not s.drift_report.exists():
+            raise HTTPException(status_code=404, detail="Chưa có báo cáo drift")
+        return json.loads(s.drift_report.read_text())
+
+    @app.get("/admin/samples")
+    async def samples(split: str = "test", n: int = 60, x_admin_token: str | None = Header(None)):
+        """Bình luận thật từ ViHSD để demo (test = dữ liệu thường, test_teencode = dữ liệu trôi)."""
+        _check_admin(x_admin_token)
+        if split not in {"test", "test_teencode", "val", "batch_1", "batch_2", "batch_3"}:
+            raise HTTPException(status_code=422, detail="split không hợp lệ")
+        from vitoxic.config import load_cfg
+        from vitoxic.data.io import load_split
+
+        try:
+            df = await asyncio.to_thread(load_split, load_cfg(), split)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
+        df = df.sample(min(max(n, 1), 500, len(df)))
+        return {"split": split, "texts": df["text"].tolist()}
+
+    @app.post("/admin/drift/run")
+    async def drift_run(window: int = 2000, min_samples: int = 100, x_admin_token: str | None = Header(None)):
+        """Chạy kiểm tra drift trên các bình luận gần nhất (cần mount data/ và configs/)."""
+        _check_admin(x_admin_token)
+        from vitoxic.config import load_cfg
+        from vitoxic.monitoring import drift
+
+        def _run():
+            cfg = load_cfg([f"drift.window={window}", f"drift.min_samples={min_samples}"])
+            return drift.run(cfg)
+
+        try:
+            report = await asyncio.to_thread(_run)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
+        app.state.drift.refresh()
+        return report
 
     @app.get("/model")
     async def model_info():

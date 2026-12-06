@@ -11,9 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
     && pip install uv
 
 WORKDIR /workspace
+# Cài thư viện trước (layer được cache), mã nguồn copy sau -> đổi code không phải tải lại torch.
 COPY pyproject.toml README.md ./
+RUN uv pip install --system -r pyproject.toml --extra train
 COPY src ./src
-RUN uv pip install --system ".[train]"
 
-# Mã nguồn được mount vào /workspace lúc chạy (PYTHONPATH ưu tiên src mount).
+# Với docker compose, mã nguồn được mount đè vào /workspace; với Kubernetes Job, dùng src trong image.
 CMD ["python", "-m", "vitoxic.train_lora"]

@@ -1,0 +1,13 @@
+# Overlay cho máy gpu-lab. Tag image do CI cập nhật tự động sau mỗi lần build trên main (GitOps).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: vitoxic
+resources:
+  - ../../base
+images:
+  - name: vitoxic-api
+    newName: ghcr.io/khiempg2004/vitoxic-api
+    newTag: latest
+  - name: vitoxic-web
+    newName: ghcr.io/khiempg2004/vitoxic-web
+    newTag: latest

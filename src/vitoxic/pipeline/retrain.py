@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from datetime import datetime
 
 from vitoxic.config import cfg_path, load_cfg, repo_root
+from vitoxic.data import feedback
 from vitoxic.monitoring import drift
 from vitoxic.promote import evaluate_and_promote
 
@@ -24,11 +26,24 @@ def train_in_docker(run_id: str, overrides: list[str]) -> None:
     subprocess.run(cmd, check=True, cwd=repo_root())
 
 
+def train(run_id: str, overrides: list[str], runner: str) -> None:
+    if runner == "k8s":
+        from vitoxic.pipeline import k8s_train
+
+        k8s_train.run(run_id, overrides)
+    else:
+        train_in_docker(run_id, overrides)
+
+
 def main(argv: list[str] | None = None) -> dict:
     ap = argparse.ArgumentParser()
     ap.add_argument("--batches-upto", type=int, required=True, help="Gộp batch_1..N vào tập huấn luyện")
     ap.add_argument("--force", action="store_true", help="Huấn luyện lại kể cả khi không phát hiện drift")
     ap.add_argument("--run-id", default=None)
+    ap.add_argument(
+        "--runner", choices=["k8s", "docker"], default=os.environ.get("VITOXIC_TRAIN_RUNNER", "docker"),
+        help="Chạy huấn luyện bằng Kubernetes Job hay docker compose",
+    )
     ap.add_argument("overrides", nargs="*")
     args = ap.parse_args(argv)
 
@@ -42,8 +57,10 @@ def main(argv: list[str] | None = None) -> dict:
         summary["action"] = "no_drift_skip"
         print("Không phát hiện trôi dữ liệu -> không huấn luyện lại")
     else:
+        if cfg.data.get("use_feedback", False):
+            summary["feedback_samples"] = len(feedback.main(overrides))
         run_id = args.run_id or f"{cfg.model.short}-b{args.batches_upto}-{datetime.now():%Y%m%d-%H%M%S}"
-        train_in_docker(run_id, overrides)
+        train(run_id, overrides, args.runner)
         summary["run_id"] = run_id
         summary["promotion"] = evaluate_and_promote(cfg, run_id)
         summary["action"] = "promoted" if summary["promotion"]["promoted"] else "kept_production"

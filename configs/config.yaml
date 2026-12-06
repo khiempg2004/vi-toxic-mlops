@@ -29,6 +29,8 @@ data:
   max_chars: 512
   # Số đợt dữ liệu mới (đã gán nhãn) được gộp vào tập huấn luyện.
   batches_upto: 0
+  # Gộp các nhãn do người dùng sửa (human-in-the-loop, logs/feedback.jsonl) vào tập huấn luyện.
+  use_feedback: true
 
 baseline:
   C: 4.0
@@ -77,3 +79,4 @@ drift:
   reference_samples: 5000
   p_value: 0.01
   share_threshold: 0.5
+  min_samples: 100   # số bình luận tối thiểu để kiểm tra drift

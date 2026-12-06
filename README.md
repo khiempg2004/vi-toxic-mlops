@@ -100,7 +100,50 @@ Từng bước:
 | `make repro` | Tái lập `prepare → baseline → train` bằng DVC |
 | `make test` | pytest (CI chạy thêm ruff + build Docker) |
 
-Dịch vụ: API `:8000` (`/predict`, `/predict/batch`, `/health`, `/model`, `/metrics`), vLLM `:8001`, Prometheus `:9090`, Grafana `:3000` (dashboard *vi-toxic moderation*).
+### UI demo: BK Review
+
+Mạng xã hội thu nhỏ (Next.js) dùng dịch vụ kiểm duyệt như một khách hàng thật: `make web` rồi mở `http://<host>:3001`.
+
+- **Bảng tin:** các bài review chủ đề Bách Khoa. Mỗi bình luận được gửi tới `/predict` trước khi hiển thị: *Bình thường* thì hiện, *Thô tục* thì làm mờ, *Thù ghét* thì ẩn nội dung (không gửi về trình duyệt). Người dùng bấm **⚑ Báo nhãn sai** để sửa nhãn.
+- **Admin (`/admin`):** mô hình production, tình trạng dịch vụ, độ trễ p50/p95, phân phối nhãn, kiểm tra drift trên bình luận thật, nút bơm bình luận ViHSD (thường / teencode), danh sách nhãn người dùng sửa, hàng đợi kiểm duyệt, đăng bài mới.
+- **Human-in-the-loop:** nhãn người dùng sửa đi vào `logs/feedback.jsonl` (metric `vitoxic_feedback_total`). `make retrain` gộp chúng vào tập huấn luyện (`data.use_feedback=true`, `python -m vitoxic.data.feedback`).
+- **Kịch bản drift trực tiếp:** bơm 100 bình luận thường rồi kiểm tra drift → *ổn định*. Bơm 100 bình luận teencode rồi kiểm tra lại → *phát hiện trôi* (từ không dấu, teencode, OOV).
+- `make web-reset` xoá dữ liệu demo trước mỗi buổi trình bày. Đặt `ADMIN_TOKEN` trong `.env` để bảo vệ endpoint quản trị của API. Trang `/admin` hiện chưa có đăng nhập, nên đừng public nó khi chưa thêm xác thực.
+
+Dịch vụ: API `:8000` (`/predict`, `/predict/batch`, `/feedback`, `/drift`, `/health`, `/model`, `/metrics`), vLLM `:8001`, Prometheus `:9090`, Grafana `:3000` (dashboard *vi-toxic moderation*).
+
+### Triển khai Kubernetes + ArgoCD (GitOps)
+
+Môi trường production chạy trên **k3s** (Kubernetes một node) trên máy GPU. **ArgoCD** đồng bộ cluster theo trạng thái trong Git.
+
+```mermaid
+flowchart LR
+    Dev["git push main"] --> CI["GitHub Actions<br/>test · build · push GHCR"]
+    CI -->|"cập nhật tag image<br/>deploy/k8s/overlays/gpu-lab"| Git[("GitHub repo")]
+    Git -->|"theo dõi"| Argo["ArgoCD<br/>(app-of-apps)"]
+    Argo --> K8s["k3s: vllm · api · web<br/>prometheus · grafana"]
+    Argo --> DP["NVIDIA device plugin<br/>(Helm)"]
+    Retrain["make retrain"] -->|"Kubernetes Job<br/>nvidia.com/gpu: 1"| K8s
+```
+
+- `deploy/k8s/base`: Deployment và Service cho vLLM (GPU qua `runtimeClassName: nvidia` + `nvidia.com/gpu: 1`), API, web, Prometheus, Grafana. Cấu hình Hydra, Prometheus và dashboard Grafana được sinh thành ConfigMap trực tiếp từ `configs/` và `monitoring/`. Đổi cấu hình rồi push là ArgoCD tự rollout.
+- `deploy/k8s/overlays/gpu-lab`: tag image. CI tự commit tag mới sau mỗi lần build trên `main`.
+- `deploy/argocd`: cài ArgoCD (cố định v3.6.4), app `root` (app-of-apps) quản lý `vitoxic` và `nvidia-device-plugin`.
+- Huấn luyện chạy bằng **Kubernetes Job** (`src/vitoxic/pipeline/k8s_train.py`). Scheduler tự cấp một GPU còn trống, không tranh chấp với vLLM.
+
+Cài đặt một lần trên máy GPU (đã có driver NVIDIA + nvidia-container-toolkit):
+
+```bash
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode=644 --disable=traefik" sh -
+echo 'service-node-port-range: "3000-32767"' | sudo tee /etc/rancher/k3s/config.yaml && sudo systemctl restart k3s
+make k8s-train-image          # build image train và import vào k3s
+make k8s-bootstrap            # Secret từ .env + ArgoCD + app-of-apps
+make argocd-password          # mật khẩu admin ArgoCD (UI: https://<host>:8443)
+make k8s-status
+make retrain UPTO=3           # vòng retrain, train bằng Kubernetes Job (RUNNER=docker để dùng compose)
+```
+
+Các cổng giữ nguyên như bản docker compose: API `:8000`, vLLM `:8001`, web `:3001`, Grafana `:3000`, Prometheus `:9090`, ArgoCD `:8443`.
 
 ### Kiến trúc mã nguồn
 
@@ -116,5 +159,9 @@ src/vitoxic/
   serving/app.py         FastAPI: tự nạp LoRA production vào vLLM lúc chạy, log yêu cầu, metric, dự phòng TF-IDF
   monitoring/drift.py    Đặc trưng văn bản + KS test + Evidently
   pipeline/retrain.py    Vòng huấn luyện lại tự động
+  data/feedback.py       Human-in-the-loop: nhãn người dùng sửa -> dữ liệu huấn luyện
+  pipeline/k8s_train.py  Huấn luyện bằng Kubernetes Job (GPU do scheduler cấp)
+deploy/k8s/, deploy/argocd/  Manifest Kustomize + ArgoCD app-of-apps (GitOps)
+web/                     UI demo Next.js (bảng tin + Admin), SQLite, gọi API kiểm duyệt
 docker/, docker-compose.yml, monitoring/ (Prometheus, Grafana), dvc.yaml, .github/workflows/ci.yml
 ```

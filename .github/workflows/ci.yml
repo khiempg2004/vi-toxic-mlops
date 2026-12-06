@@ -21,13 +21,40 @@ jobs:
         run: uv run pytest -q
       - name: Docker compose config hợp lệ
         run: docker compose config -q && docker compose --profile train config -q
+      - name: Manifest Kubernetes render được (kustomize)
+        run: |
+          kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/overlays/gpu-lab > /tmp/vitoxic.yaml
+          grep -c "^kind:" /tmp/vitoxic.yaml
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit
 
   docker:
-    needs: test
+    needs: [test, web]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        include:
+          - {name: api, context: ., file: docker/api.Dockerfile, push: true}
+          - {name: web, context: web, file: web/Dockerfile, push: true}
+          # Image train (torch + CUDA, nhiều GB) chỉ build để kiểm tra; được build & import trực tiếp trên máy GPU.
+          - {name: train, context: ., file: docker/train.Dockerfile, push: false}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -37,20 +64,45 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build (& push trên main) image API
+      - name: Build (& push trên main) vitoxic-${{ matrix.name }}
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: docker/api.Dockerfile
-          push: ${{ github.event_name == 'push' }}
-          tags: ghcr.io/${{ github.repository_owner }}/vitoxic-api:${{ github.sha }},ghcr.io/${{ github.repository_owner }}/vitoxic-api:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Build image huấn luyện (không push, kiểm tra Dockerfile)
-        uses: docker/build-push-action@v6
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: ${{ github.event_name == 'push' && matrix.push }}
+          tags: ghcr.io/${{ github.repository_owner }}/vitoxic-${{ matrix.name }}:${{ github.sha }},ghcr.io/${{ github.repository_owner }}/vitoxic-${{ matrix.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  # GitOps: cập nhật tag image trong overlay -> ArgoCD tự đồng bộ lên cluster.
+  gitops:
+    needs: docker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: gitops-main
+    steps:
+      - uses: actions/checkout@v4
         with:
-          context: .
-          file: docker/train.Dockerfile
-          push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          ref: main
+      - name: Đặt tag image = commit vừa build
+        run: |
+          python3 - <<'EOF'
+          import re, pathlib
+          p = pathlib.Path("deploy/k8s/overlays/gpu-lab/kustomization.yaml")
+          s = p.read_text()
+          for name in ("vitoxic-api", "vitoxic-web"):
+              s = re.sub(rf"(newName: ghcr.io/[^/]+/{name}\n\s+newTag: ).*", rf"\g<1>${{ github.sha }}", s)
+          p.write_text(s)
+          EOF
+          git diff --stat
+      - name: Commit & push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/k8s/overlays/gpu-lab/kustomization.yaml
+          git diff --cached --quiet && exit 0
+          git commit -m "deploy: vitoxic-api, vitoxic-web -> ${GITHUB_SHA::7} [skip ci]"
+          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep 5; done
+          exit 1

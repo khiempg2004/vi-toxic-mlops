@@ -123,8 +123,8 @@ def run(cfg, current_texts=None, current_labels=None, source: str = "api_logs") 
         logs = read_recent_logs(cfg_path(cfg, "logs_dir") / "requests.jsonl", dc.window)
         current_texts = logs["text"].tolist() if len(logs) else []
         current_labels = logs["label"].tolist() if len(logs) else []
-    if len(current_texts) < 100:
-        print(f"Chỉ có {len(current_texts)} mẫu hiện tại (<100), bỏ qua kiểm tra drift")
+    if len(current_texts) < dc.min_samples:
+        print(f"Chỉ có {len(current_texts)} mẫu hiện tại (<{dc.min_samples}), bỏ qua kiểm tra drift")
         return {"drift_detected": False, "skipped": True, "n_current": len(current_texts)}
 
     ref_feats = text_features(ref_sample["text"], vocab)

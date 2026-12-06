@@ -1,0 +1,31 @@
+# Manifest gốc cho stack vi-toxic trên một node GPU (gpu-lab).
+# Cần build với: kustomize build --load-restrictor LoadRestrictionsNone
+# (cấu hình Hydra + Prometheus/Grafana được dùng lại trực tiếp từ repo, không sao chép).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: vitoxic
+    includeSelectors: false
+resources:
+  - vllm.yaml
+  - api.yaml
+  - web.yaml
+  - prometheus.yaml
+  - grafana.yaml
+configMapGenerator:
+  - name: vitoxic-configs
+    files:
+      - config.yaml=../../../configs/config.yaml
+      - model-qwen2.5-1.5b.yaml=../../../configs/model/qwen2.5-1.5b.yaml
+      - model-qwen2.5-3b.yaml=../../../configs/model/qwen2.5-3b.yaml
+  - name: prometheus-config
+    files:
+      - prometheus.yml=../../../monitoring/prometheus.yml
+  - name: grafana-provisioning
+    files:
+      - datasource.yml=../../../monitoring/grafana/provisioning/datasources/prometheus.yml
+      - dashboards.yml=../../../monitoring/grafana/provisioning/dashboards/dashboards.yml
+  - name: grafana-dashboards
+    files:
+      - vitoxic.json=../../../monitoring/grafana/dashboards/vitoxic.json

@@ -8,7 +8,7 @@ COMPOSE := docker compose
 export UID := $(shell id -u)
 export GID := $(shell id -g)
 
-.PHONY: help setup data baseline build serve wait down logs train eval-zeroshot evaluate promote \
+.PHONY: k8s-secrets k8s-train-image k8s-bootstrap k8s-train k8s-status argocd-password web web-reset help setup data baseline build serve wait down logs train eval-zeroshot evaluate promote \
         simulate drift retrain e2e test lint repro
 
 help:  ## Liệt kê các lệnh
@@ -65,8 +65,49 @@ simulate:  ## Bắn lưu lượng vào API: make simulate SOURCE=batch_3 N=2000
 drift:  ## Kiểm tra trôi dữ liệu trên log API gần nhất
 	$(PY) -m vitoxic.monitoring.drift
 
-retrain:  ## Vòng huấn luyện lại: make retrain UPTO=3 [FORCE=1]
-	$(PY) -m vitoxic.pipeline.retrain --batches-upto $(or $(UPTO),3) $(if $(FORCE),--force,)
+retrain:  ## Vòng huấn luyện lại: make retrain UPTO=3 [FORCE=1] [RUNNER=k8s|docker]
+	$(PY) -m vitoxic.pipeline.retrain --batches-upto $(or $(UPTO),3) --runner $(or $(RUNNER),k8s) $(if $(FORCE),--force,)
+
+# ---------------------------------------------------------------- Kubernetes (k3s) + ArgoCD
+NS := vitoxic
+
+k8s-secrets:  ## Tạo/cập nhật Secret vitoxic-secrets từ .env (không đưa secret vào git)
+	kubectl create namespace $(NS) --dry-run=client -o yaml | kubectl apply -f -
+	@kubectl -n $(NS) create secret generic vitoxic-secrets \
+	  --from-literal=HF_TOKEN="$(HF_TOKEN)" --from-literal=WANDB_API_KEY="$(WANDB_API_KEY)" \
+	  --from-literal=GRAFANA_PASSWORD="$(or $(GRAFANA_PASSWORD),admin)" --from-literal=ADMIN_TOKEN="$(ADMIN_TOKEN)" \
+	  --dry-run=client -o yaml | kubectl apply -f -
+
+k8s-train-image:  ## Build image train và import vào containerd của k3s
+	docker build -f docker/train.Dockerfile -t vitoxic-train:latest .
+	docker save vitoxic-train:latest | sudo k3s ctr images import -
+
+k8s-bootstrap: k8s-secrets  ## Cài ArgoCD + app-of-apps (chạy một lần)
+	kubectl apply --server-side --force-conflicts -k deploy/argocd/install
+	kubectl -n argocd rollout status deploy/argocd-server --timeout=5m
+	kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=5m
+	kubectl apply -f deploy/argocd/root.yaml
+
+k8s-train:  ## Huấn luyện LoRA bằng Kubernetes Job: make k8s-train RUN=v2 ARGS="data.batches_upto=3"
+	$(PY) -m vitoxic.pipeline.k8s_train --run-id $(or $(RUN),$(shell date +qwen1.5b-%Y%m%d-%H%M%S)) $(ARGS)
+
+k8s-status:  ## Trạng thái ArgoCD apps + pod
+	kubectl -n argocd get applications
+	kubectl -n $(NS) get pods,svc -o wide
+
+argocd-password:  ## Mật khẩu admin ban đầu của ArgoCD
+	@kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+
+web:  ## Build + chạy UI demo BK Review (http://<host>:3001, Admin tại /admin)
+	$(COMPOSE) build web
+	$(COMPOSE) up -d --no-deps web
+
+web-reset:  ## Xoá dữ liệu demo (bình luận, log yêu cầu, feedback) để bắt đầu buổi demo mới
+	$(COMPOSE) stop web
+	rm -f web-data/bkreview.db*
+	: > logs/requests.jsonl; : > logs/feedback.jsonl; rm -f reports/drift_latest.json
+	$(COMPOSE) up -d --no-deps web
+	$(COMPOSE) restart api
 
 e2e:  ## Chạy toàn bộ kịch bản end-to-end
 	bash scripts/e2e.sh

@@ -14,3 +14,4 @@ outputs/
 /logs
 /reports/*
 !/reports/baseline_metrics.json
+/web-data

@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: {app: api}
+spec:
+  replicas: 1   # log JSONL + đếm metric trong tiến trình -> giữ 1 bản
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: api
+          image: vitoxic-api
+          env:
+            - {name: VLLM_URL, value: "http://vllm:8000"}
+            - {name: BASE_MODEL, value: Qwen/Qwen2.5-1.5B-Instruct}
+            - {name: MODELS_DIR, value: /models}
+            - {name: VLLM_MODELS_DIR, value: /models}
+            - {name: REQUEST_LOG, value: /app/logs/requests.jsonl}
+            - {name: DRIFT_REPORT, value: /app/reports/drift_latest.json}
+            - {name: VITOXIC_ROOT, value: /app}
+            - name: ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: vitoxic-secrets, key: ADMIN_TOKEN, optional: true}}
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: logs, mountPath: /app/logs}
+            - {name: reports, mountPath: /app/reports}
+            - {name: data, mountPath: /app/data, readOnly: true}
+            - {name: configs, mountPath: /app/configs, readOnly: true}
+      volumes:
+        - name: models
+          hostPath: {path: /home/ubuntu/vi-toxic-mlops/models, type: DirectoryOrCreate}
+        - name: logs
+          hostPath: {path: /home/ubuntu/vi-toxic-mlops/logs, type: DirectoryOrCreate}
+        - name: reports
+          hostPath: {path: /home/ubuntu/vi-toxic-mlops/reports, type: DirectoryOrCreate}
+        - name: data
+          hostPath: {path: /home/ubuntu/vi-toxic-mlops/data, type: DirectoryOrCreate}
+        - name: configs
+          configMap:
+            name: vitoxic-configs
+            items:
+              - {key: config.yaml, path: config.yaml}
+              - {key: model-qwen2.5-1.5b.yaml, path: model/qwen2.5-1.5b.yaml}
+              - {key: model-qwen2.5-3b.yaml, path: model/qwen2.5-3b.yaml}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels: {app: api}
+spec:
+  type: NodePort
+  selector: {app: api}
+  ports:
+    - {name: http, port: 8000, targetPort: http, nodePort: 8000}

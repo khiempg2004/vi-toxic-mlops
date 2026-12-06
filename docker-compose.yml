@@ -51,15 +51,38 @@ services:
       VLLM_MODELS_DIR: /models
       REQUEST_LOG: /app/logs/requests.jsonl
       DRIFT_REPORT: /app/reports/drift_latest.json
+      VITOXIC_ROOT: /app
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     volumes:
       - ./models:/models:ro
       - ./logs:/app/logs
-      - ./reports:/app/reports:ro
+      - ./reports:/app/reports
+      # dữ liệu tham chiếu + cấu hình cho endpoint /admin/drift/run
+      - ./data:/app/data:ro
+      - ./configs:/app/configs:ro
     ports:
       - "8000:8000"
     depends_on:
       vllm:
         condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+    image: vitoxic-web:latest
+    environment:
+      MODERATION_API_URL: http://api:8000
+      DB_PATH: /data/bkreview.db
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      GRAFANA_URL: ${GRAFANA_URL:-http://gpu-lab:3000}
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://gpu-lab:9090}
+      API_DOCS_URL: ${API_DOCS_URL:-http://gpu-lab:8000/docs}
+    volumes:
+      - ./web-data:/data
+    ports:
+      - "3001:3000"
+    depends_on: [api]
     restart: unless-stopped
 
   prometheus:

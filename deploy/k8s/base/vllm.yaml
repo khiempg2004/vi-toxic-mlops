@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  labels: {app: vllm}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # 1 GPU -> không chạy song song 2 bản
+  selector:
+    matchLabels: {app: vllm}
+  template:
+    metadata:
+      labels: {app: vllm}
+    spec:
+      runtimeClassName: nvidia
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.33.0
+          args:
+            - --model=Qwen/Qwen2.5-1.5B-Instruct
+            - --enable-lora
+            - --max-lora-rank=64
+            - --max-loras=4
+            - --max-cpu-loras=16
+            - --max-model-len=2048
+            - --gpu-memory-utilization=0.85
+            - --port=8000
+          env:
+            - {name: HF_HOME, value: /cache/huggingface}
+            - {name: VLLM_ALLOW_RUNTIME_LORA_UPDATING, value: "True"}
+            - name: HF_TOKEN
+              valueFrom: {secretKeyRef: {name: vitoxic-secrets, key: HF_TOKEN, optional: true}}
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            requests: {cpu: "2", memory: 8Gi}
+            limits: {nvidia.com/gpu: 1}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 90   # tối đa 15 phút cho lần tải model đầu
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - {name: hf-cache, mountPath: /cache/huggingface}
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: dshm, mountPath: /dev/shm}
+      volumes:
+        - name: hf-cache
+          hostPath: {path: /home/ubuntu/.cache/huggingface, type: DirectoryOrCreate}
+        - name: models
+          hostPath: {path: /home/ubuntu/vi-toxic-mlops/models, type: DirectoryOrCreate}
+        - name: dshm
+          emptyDir: {medium: Memory, sizeLimit: 8Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+  labels: {app: vllm}
+spec:
+  type: NodePort
+  selector: {app: vllm}
+  ports:
+    - {name: http, port: 8000, targetPort: http, nodePort: 8001}

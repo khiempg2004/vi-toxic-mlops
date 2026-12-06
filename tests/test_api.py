@@ -105,3 +105,42 @@ def test_validation(make_client):
     client, _ = make_client(transport)
     with client:
         assert client.post("/predict", json={"text": ""}).status_code == 422
+
+
+def test_feedback_logged_and_counted(make_client):
+    transport, _ = fake_vllm()
+    client, s = make_client(transport)
+    with client:
+        ok = client.post("/feedback", json={"text": "ko bik j", "predicted": "CLEAN", "corrected": "OFFENSIVE"})
+        assert ok.status_code == 200
+        rec = json.loads((s.log_path.parent / "feedback.jsonl").read_text().splitlines()[0])
+        assert rec["corrected"] == "OFFENSIVE" and rec["text"] == "ko bik j"
+        assert 'vitoxic_feedback_total{corrected="OFFENSIVE",predicted="CLEAN"}' in client.get("/metrics").text
+        bad = client.post("/feedback", json={"text": "x", "predicted": "CLEAN", "corrected": "SPAM"})
+        assert bad.status_code == 422
+
+
+def test_drift_endpoint(make_client):
+    transport, _ = fake_vllm()
+    client, s = make_client(transport)
+    with client:
+        assert client.get("/drift").status_code == 404
+        s.drift_report.write_text(json.dumps({"drift_detected": True, "drift_share": 0.6, "features": {}}))
+        assert client.get("/drift").json()["drift_share"] == 0.6
+
+
+def test_admin_token_required(make_client, monkeypatch):
+    transport, _ = fake_vllm()
+    client, s = make_client(transport)
+    s.admin_token = "secret"
+    with client:
+        assert client.post("/admin/drift/run").status_code == 401
+
+
+def test_admin_samples_from_real_data(make_client, project):
+    transport, _ = fake_vllm()
+    client, _ = make_client(transport)
+    with client:
+        r = client.get("/admin/samples", params={"split": "test_teencode", "n": 5})
+        assert r.status_code == 200 and len(r.json()["texts"]) == 5
+        assert client.get("/admin/samples", params={"split": "train_base"}).status_code == 422
