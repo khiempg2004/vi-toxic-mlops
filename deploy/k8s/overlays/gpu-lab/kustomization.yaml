@@ -7,7 +7,7 @@ resources:
 images:
   - name: vitoxic-api
     newName: ghcr.io/khiempg2004/vitoxic-api
-    newTag: 220ee84c3b1dfc4e8b0e697c21cf405fbe668881
+    newTag: fb22c527e9d5e1d01c2a59d545fbbb0e6dd0488e
   - name: vitoxic-web
     newName: ghcr.io/khiempg2004/vitoxic-web
-    newTag: 220ee84c3b1dfc4e8b0e697c21cf405fbe668881
+    newTag: fb22c527e9d5e1d01c2a59d545fbbb0e6dd0488e
