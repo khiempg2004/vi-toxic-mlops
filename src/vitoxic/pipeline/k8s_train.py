@@ -17,8 +17,8 @@ import time
 NAMESPACE = os.environ.get("VITOXIC_NAMESPACE", "vitoxic")
 REPO_DIR = os.environ.get("VITOXIC_HOST_REPO", "/home/ubuntu/vi-toxic-mlops")
 HF_CACHE = os.environ.get("VITOXIC_HOST_HF_CACHE", "/home/ubuntu/.cache/huggingface")
-# Image train (torch + CUDA, vài GB) được build trên máy GPU và import vào containerd của k3s.
-TRAIN_IMAGE = os.environ.get("VITOXIC_TRAIN_IMAGE", "docker.io/library/vitoxic-train:latest")
+# Image train do CI push lên GHCR cùng tag commit với vitoxic-api (xem resolve_train_image).
+TRAIN_IMAGE = os.environ.get("VITOXIC_TRAIN_IMAGE", "")
 
 
 def job_name(run_id: str) -> str:
@@ -26,7 +26,22 @@ def job_name(run_id: str) -> str:
     return name[:63].rstrip("-")
 
 
-def build_job(run_id: str, overrides: list[str], image: str = TRAIN_IMAGE) -> dict:
+def resolve_train_image() -> str:
+    """Image train cùng commit với API đang chạy (ArgoCD đã triển khai), để code train khớp code phục vụ."""
+    if TRAIN_IMAGE:
+        return TRAIN_IMAGE
+    try:
+        api_image = _kubectl(
+            "get", "deploy", "api", "-n", NAMESPACE, "-o", "jsonpath={.spec.template.spec.containers[0].image}"
+        ).stdout.strip()
+    except subprocess.CalledProcessError:
+        api_image = ""
+    if "/vitoxic-api:" in api_image:
+        return api_image.replace("/vitoxic-api:", "/vitoxic-train:")
+    return "ghcr.io/khiempg2004/vitoxic-train:latest"
+
+
+def build_job(run_id: str, overrides: list[str], image: str) -> dict:
     def host(path: str, kind: str = "Directory") -> dict:
         return {"hostPath": {"path": path, "type": kind}}
 
@@ -56,7 +71,7 @@ def build_job(run_id: str, overrides: list[str], image: str = TRAIN_IMAGE) -> di
                         {
                             "name": "train",
                             "image": image,
-                            "imagePullPolicy": "IfNotPresent",
+                            "imagePullPolicy": "Always" if image.endswith(":latest") else "IfNotPresent",
                             "workingDir": "/workspace",
                             "command": ["python", "-m", "vitoxic.train_lora"],
                             "args": [f"train.run_id={run_id}", *overrides],
@@ -109,7 +124,7 @@ def job_status(name: str) -> str:
 
 def run(run_id: str, overrides: list[str], timeout_s: int = 6 * 3600) -> None:
     name = job_name(run_id)
-    job = build_job(run_id, overrides)
+    job = build_job(run_id, overrides, resolve_train_image())
     print(f"Tạo Job {NAMESPACE}/{name} (image {job['spec']['template']['spec']['containers'][0]['image']})")
     _kubectl("delete", "job", name, "-n", NAMESPACE, "--ignore-not-found", "--wait=true")
     _kubectl("create", "-f", "-", input_=json.dumps(job))
@@ -135,7 +150,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("overrides", nargs="*")
     args = ap.parse_args(argv)
     if args.dry_run:
-        json.dump(build_job(args.run_id, args.overrides), sys.stdout, indent=2)
+        json.dump(build_job(args.run_id, args.overrides, resolve_train_image()), sys.stdout, indent=2)
         return
     run(args.run_id, args.overrides)
 

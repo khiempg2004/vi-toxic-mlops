@@ -78,7 +78,7 @@ k8s-secrets:  ## Tạo/cập nhật Secret vitoxic-secrets từ .env (không đ�
 	  --from-literal=GRAFANA_PASSWORD="$(or $(GRAFANA_PASSWORD),admin)" --from-literal=ADMIN_TOKEN="$(ADMIN_TOKEN)" \
 	  --dry-run=client -o yaml | kubectl apply -f -
 
-k8s-train-image:  ## Build image train và import vào containerd của k3s
+k8s-train-image:  ## (Tuỳ chọn) build image train tại chỗ + import vào k3s; mặc định Job dùng image CI push lên GHCR
 	docker build -f docker/train.Dockerfile -t vitoxic-train:latest .
 	docker save vitoxic-train:latest | sudo k3s ctr images import -
 

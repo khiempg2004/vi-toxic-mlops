@@ -17,3 +17,8 @@ def test_job_requests_gpu_and_passes_overrides():
     mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
     assert mounts["/workspace/data"]["readOnly"] and not mounts["/workspace/models"].get("readOnly")
     assert job["spec"]["backoffLimit"] == 0
+
+
+def test_latest_tag_always_pulls():
+    job = build_job("v3", [], image="ghcr.io/x/vitoxic-train:latest")
+    assert job["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"] == "Always"

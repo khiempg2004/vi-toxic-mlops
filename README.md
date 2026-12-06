@@ -129,14 +129,13 @@ flowchart LR
 - `deploy/k8s/base`: Deployment và Service cho vLLM (GPU qua `runtimeClassName: nvidia` + `nvidia.com/gpu: 1`), API, web, Prometheus, Grafana. Cấu hình Hydra, Prometheus và dashboard Grafana được sinh thành ConfigMap trực tiếp từ `configs/` và `monitoring/`. Đổi cấu hình rồi push là ArgoCD tự rollout.
 - `deploy/k8s/overlays/gpu-lab`: tag image. CI tự commit tag mới sau mỗi lần build trên `main`.
 - `deploy/argocd`: cài ArgoCD (cố định v3.6.4), app `root` (app-of-apps) quản lý `vitoxic` và `nvidia-device-plugin`.
-- Huấn luyện chạy bằng **Kubernetes Job** (`src/vitoxic/pipeline/k8s_train.py`). Scheduler tự cấp một GPU còn trống, không tranh chấp với vLLM.
+- Huấn luyện chạy bằng **Kubernetes Job** (`src/vitoxic/pipeline/k8s_train.py`) với image `vitoxic-train` do CI push, cùng tag commit với `vitoxic-api` đang chạy. Scheduler tự cấp một GPU còn trống, không tranh chấp với vLLM.
 
 Cài đặt một lần trên máy GPU (đã có driver NVIDIA + nvidia-container-toolkit):
 
 ```bash
 curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode=644 --disable=traefik" sh -
 echo 'service-node-port-range: "3000-32767"' | sudo tee /etc/rancher/k3s/config.yaml && sudo systemctl restart k3s
-make k8s-train-image          # build image train và import vào k3s
 make k8s-bootstrap            # Secret từ .env + ArgoCD + app-of-apps
 make argocd-password          # mật khẩu admin ArgoCD (UI: https://<host>:8443)
 make k8s-status
