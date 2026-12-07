@@ -11,6 +11,8 @@ spec:
     metadata:
       labels: {app: api}
     spec:
+      # Không tiêm biến môi trường theo tên Service (VLLM_PORT=tcp://... làm vLLM khởi động lỗi).
+      enableServiceLinks: false
       securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
       containers:
         - name: api
@@ -30,12 +32,14 @@ spec:
           resources:
             requests: {cpu: 250m, memory: 512Mi}
             limits: {memory: 2Gi}
+          # Probe chỉ kiểm tra tiến trình API, không phụ thuộc vLLM:
+          # khi vLLM lỗi, API vẫn phục vụ bằng mô hình dự phòng TF-IDF.
           readinessProbe:
-            httpGet: {path: /health, port: http}
+            tcpSocket: {port: http}
             periodSeconds: 10
           livenessProbe:
-            httpGet: {path: /health, port: http}
-            initialDelaySeconds: 20
+            tcpSocket: {port: http}
+            initialDelaySeconds: 10
             periodSeconds: 30
           volumeMounts:
             - {name: models, mountPath: /models, readOnly: true}

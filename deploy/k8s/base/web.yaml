@@ -12,6 +12,8 @@ spec:
     metadata:
       labels: {app: web}
     spec:
+      # Không tiêm biến môi trường theo tên Service (VLLM_PORT=tcp://... làm vLLM khởi động lỗi).
+      enableServiceLinks: false
       securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
       containers:
         - name: web

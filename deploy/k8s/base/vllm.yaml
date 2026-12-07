@@ -12,6 +12,8 @@ spec:
     metadata:
       labels: {app: vllm}
     spec:
+      # Không tiêm biến môi trường theo tên Service (VLLM_PORT=tcp://... làm vLLM khởi động lỗi).
+      enableServiceLinks: false
       runtimeClassName: nvidia
       containers:
         - name: vllm
