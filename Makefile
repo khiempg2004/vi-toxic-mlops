@@ -98,16 +98,17 @@ k8s-status:  ## Trạng thái ArgoCD apps + pod
 argocd-password:  ## Mật khẩu admin ban đầu của ArgoCD
 	@kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 
-web:  ## Build + chạy UI demo BK Review (http://<host>:3001, Admin tại /admin)
+web:  ## (docker compose) Build + chạy UI demo BK Review tại chỗ; trên k8s web do ArgoCD triển khai
 	$(COMPOSE) build web
 	$(COMPOSE) up -d --no-deps web
 
-web-reset:  ## Xoá dữ liệu demo (bình luận, log yêu cầu, feedback) để bắt đầu buổi demo mới
-	$(COMPOSE) stop web
+web-reset:  ## Xoá dữ liệu demo (bình luận, log yêu cầu, feedback) trước buổi demo (k8s)
 	rm -f web-data/bkreview.db*
 	: > logs/requests.jsonl; : > logs/feedback.jsonl; rm -f reports/drift_latest.json
-	$(COMPOSE) up -d --no-deps web
-	$(COMPOSE) restart api
+	# Xoá pod (không đổi spec) để không lệch trạng thái Git mà ArgoCD theo dõi.
+	kubectl -n $(NS) delete pod -l 'app in (web,api)' --wait=false
+	kubectl -n $(NS) rollout status deploy/web --timeout=3m
+	kubectl -n $(NS) rollout status deploy/api --timeout=3m
 
 e2e:  ## Chạy toàn bộ kịch bản end-to-end
 	bash scripts/e2e.sh
