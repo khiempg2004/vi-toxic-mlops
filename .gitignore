@@ -15,3 +15,8 @@ outputs/
 /reports/*
 !/reports/baseline_metrics.json
 /web-data
+
+# Báo cáo, slide, file nén (không đưa vào repo)
+*.pdf
+*.pptx
+*.zip

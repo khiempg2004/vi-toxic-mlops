@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
@@ -51,6 +51,13 @@ LATENCY = Histogram(
     buckets=(0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1, 2, 5),
 )
 ERRORS = Counter("vitoxic_errors_total", "Lỗi", ["kind"])
+HTTP_OUTCOMES = Counter(
+    "vitoxic_http_requests_total", "Kết quả HTTP của từng yêu cầu kiểm duyệt", ["endpoint", "outcome"],
+)
+MODERATION_ENDPOINTS = ("/predict", "/predict/batch")
+for endpoint in MODERATION_ENDPOINTS:
+    for outcome in ("success", "fallback", "server_error", "client_error"):
+        HTTP_OUTCOMES.labels(endpoint=endpoint, outcome=outcome)
 MODEL_INFO = Gauge("vitoxic_model_info", "Phiên bản mô hình đang phục vụ", ["version"])
 TEXT_LEN = Histogram("vitoxic_input_chars", "Độ dài bình luận", buckets=(10, 25, 50, 100, 200, 400, 800))
 FEEDBACK = Counter("vitoxic_feedback_total", "Nhãn do người dùng báo sai", ["predicted", "corrected"])
@@ -209,6 +216,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="vi-toxic moderation API", version="0.1.0", lifespan=lifespan)
 
+    @app.middleware("http")
+    async def count_moderation_outcomes(request: Request, call_next):
+        endpoint = request.url.path
+        if request.method != "POST" or endpoint not in MODERATION_ENDPOINTS:
+            return await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            HTTP_OUTCOMES.labels(endpoint=endpoint, outcome="server_error").inc()
+            raise
+        if response.status_code >= 500:
+            outcome = "server_error"
+        elif response.status_code >= 400:
+            outcome = "client_error"
+        else:
+            outcome = "fallback" if getattr(request.state, "used_fallback", False) else "success"
+        HTTP_OUTCOMES.labels(endpoint=endpoint, outcome=outcome).inc()
+        return response
+
     async def _predict_one(text: str) -> Prediction:
         t0 = time.perf_counter()
         resolver: ModelResolver = app.state.resolver
@@ -251,17 +277,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.post("/predict", response_model=Prediction)
-    async def predict(req: PredictRequest):
+    async def predict(req: PredictRequest, request: Request):
         with LATENCY.labels(endpoint="predict").time():
             pred = await _predict_one(req.text)
         await _log([req.text], [pred])
+        request.state.used_fallback = pred.source == "baseline-fallback"
         return pred
 
     @app.post("/predict/batch", response_model=list[Prediction])
-    async def predict_batch(req: BatchRequest):
+    async def predict_batch(req: BatchRequest, request: Request):
         with LATENCY.labels(endpoint="predict_batch").time():
             preds = await asyncio.gather(*(_predict_one(t) for t in req.texts))
         await _log(req.texts, list(preds))
+        request.state.used_fallback = any(pred.source == "baseline-fallback" for pred in preds)
         return preds
 
     @app.get("/health")

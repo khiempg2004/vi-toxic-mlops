@@ -6,6 +6,7 @@ import httpx
 import joblib
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 
 from vitoxic import baseline
 from vitoxic.registry import set_production
@@ -87,17 +88,24 @@ def test_predict_uses_production_adapter(make_client):
 def test_fallback_when_vllm_down(make_client):
     transport, _ = fake_vllm(fail=True)
     client, _ = make_client(transport, with_baseline=True)
+    labels = {"endpoint": "/predict/batch", "outcome": "fallback"}
+    before = REGISTRY.get_sample_value("vitoxic_http_requests_total", labels)
     with client:
         r = client.post("/predict", json={"text": "cảm ơn bạn đã chia sẻ"})
         assert r.status_code == 200 and r.json()["source"] == "baseline-fallback"
+        assert client.post("/predict/batch", json={"texts": ["được", "cảm ơn"]}).status_code == 200
+        assert REGISTRY.get_sample_value("vitoxic_http_requests_total", labels) == before + 1
         assert client.get("/health").json()["status"] == "degraded"
 
 
 def test_503_without_fallback(make_client):
     transport, _ = fake_vllm(fail=True)
     client, _ = make_client(transport)
+    labels = {"endpoint": "/predict", "outcome": "server_error"}
+    before = REGISTRY.get_sample_value("vitoxic_http_requests_total", labels)
     with client:
         assert client.post("/predict", json={"text": "x"}).status_code == 503
+        assert REGISTRY.get_sample_value("vitoxic_http_requests_total", labels) == before + 1
 
 
 def test_validation(make_client):
